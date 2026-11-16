@@ -12039,7 +12039,7 @@ static u8 * hostapd_eid_mbssid_elem(struct hostapd_data *hapd, u8 *eid, u8 *end,
 		if (bss->conf->mld_ap &&
 		    (bss != hapd || frame_type != WLAN_FC_STYPE_PROBE_RESP))
 			eid = hostapd_eid_eht_basic_ml_common(bss, eid, NULL,
-							      true, false);
+							      NULL, true, false);
 
 		if (hostapd_is_attlm_active(bss)) {
 			/* Include Adv-TTLM because it's different from TX-BSS */

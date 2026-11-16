@@ -508,6 +508,19 @@ void hostapd_get_eht_capab(struct hostapd_data *hapd,
  * EML Capabilities (2) + MLD Capabilities (2)
  */
 #define EHT_ML_COMMON_INFO_LEN 13
+
+
+static bool hostapd_eht_include_enh_crit_update(struct hostapd_data *hapd,
+						struct sta_info *sta)
+{
+	if (!hostapd_is_uhr_enabled(hapd))
+		return false;
+
+	/* Workaround for iPhone 17 cannot connect to UHR AP with ECU field */
+	return !sta || !!(sta->flags & WLAN_STA_UHR);
+}
+
+
 /*
  * control (2) + station info length (1) + MAC address (6) +
  * beacon interval (2) + TSF offset (8) + DTIM info (2)
@@ -515,6 +528,7 @@ void hostapd_get_eht_capab(struct hostapd_data *hapd,
 #define EHT_ML_STA_INFO_LEN 21
 u8 * hostapd_eid_eht_basic_ml_common(struct hostapd_data *hapd,
 				     u8 *eid, struct mld_info *mld_info,
+				     struct sta_info *sta,
 				     bool include_mld_id, bool include_bpcc)
 {
 	struct wpabuf *buf;
@@ -527,6 +541,7 @@ u8 * hostapd_eid_eht_basic_ml_common(struct hostapd_data *hapd,
 	u16 mld_cap;
 	u8 max_simul_links, active_links = 0;
 	u16 mld_eml_capa;
+	bool include_enh_crit_update = hostapd_eht_include_enh_crit_update(hapd, sta);
 
 	if (hapd->mld && !(hapd->mld->valid_links & BIT(hapd->mld_link_id))) {
 		wpa_printf(MSG_ERROR, "MLD: Current link %d is not valid for %s",
@@ -576,7 +591,7 @@ u8 * hostapd_eid_eht_basic_ml_common(struct hostapd_data *hapd,
 		common_info_len++;
 	}
 
-	if (hostapd_is_uhr_enabled(hapd)) {
+	if (include_enh_crit_update) {
 		/* Enhanced Critical Updates Information */
 		control |= BASIC_MULTI_LINK_CTRL_PRES_ENH_CRIT_UPD;
 		common_info_len++;
@@ -646,7 +661,7 @@ u8 * hostapd_eid_eht_basic_ml_common(struct hostapd_data *hapd,
 	}
 
 	/* Currently hard-code Enhanced Critical Updates Information to zero */
-	if (hostapd_is_uhr_enabled(hapd))
+	if (include_enh_crit_update)
 		wpabuf_put_u8(buf, 0);
 
 	if (!mld_info)
@@ -675,7 +690,7 @@ u8 * hostapd_eid_eht_basic_ml_common(struct hostapd_data *hapd,
 		if (include_bpcc)
 			sta_info_len++;
 		/* Enhanced Critical Updates Information */
-		if (include_bpcc && hostapd_is_uhr_enabled(hapd))
+		if (include_enh_crit_update && include_bpcc)
 			sta_info_len++;
 
 		total_len = sta_info_len + link->resp_sta_profile_len;
@@ -706,7 +721,7 @@ u8 * hostapd_eid_eht_basic_ml_common(struct hostapd_data *hapd,
 
 		if (include_bpcc)
 			control |= BASIC_MLE_STA_CTRL_PRES_BSS_PARAM_COUNT;
-		if (include_bpcc && hostapd_is_uhr_enabled(hapd))
+		if (include_enh_crit_update && include_bpcc)
 			control |= BASIC_MLE_STA_CTRL_PRES_ENH_CRIT_UPD;
 
 		wpabuf_put_le16(buf, control);
@@ -734,7 +749,7 @@ u8 * hostapd_eid_eht_basic_ml_common(struct hostapd_data *hapd,
 			wpabuf_put_u8(buf, link_bss->eht_mld_bss_param_change);
 
 		/* Enhanced Critical Updates Information */
-		if (include_bpcc && hostapd_is_uhr_enabled(hapd))
+		if (include_enh_crit_update && include_bpcc)
 			wpabuf_put_u8(buf, 0);
 
 		if (!link->resp_sta_profile)
@@ -818,9 +833,12 @@ size_t hostapd_eid_eht_basic_ml_len(struct hostapd_data *hapd,
 {
 	int link_id;
 	size_t len, num_frags;
+	bool include_enh_crit_update;
 
 	if (!hapd->conf->mld_ap)
 		return 0;
+
+	include_enh_crit_update = hostapd_eht_include_enh_crit_update(hapd, info);
 
 	/* Include WLAN_EID_EXT_MULTI_LINK (1) */
 	len = 1;
@@ -832,7 +850,7 @@ size_t hostapd_eid_eht_basic_ml_len(struct hostapd_data *hapd,
 		len++;
 
 	/* Enhanced Critical Updates Information */
-	if (hostapd_is_uhr_enabled(hapd))
+	if (include_enh_crit_update)
 		len++;
 
 	if (!info)
@@ -862,7 +880,7 @@ size_t hostapd_eid_eht_basic_ml_len(struct hostapd_data *hapd,
 			sta_prof_len++;
 
 		/* Enhanced Critical Updates Information */
-		if (include_bpcc && hostapd_is_uhr_enabled(hapd))
+		if (include_enh_crit_update && include_bpcc)
 			sta_prof_len++;
 
 		/* Per-STA Profile Subelement(1), Length (1) */
@@ -1114,11 +1132,13 @@ out:
 
 static size_t hostapd_eid_eht_ml_len(struct hostapd_data *hapd,
 				     struct mld_info *info,
+				     struct sta_info *sta,
 				     bool include_mld_id, bool include_bpcc)
 {
 	size_t len = 0;
 	size_t eht_ml_len = 2 + EHT_ML_COMMON_INFO_LEN;
 	u8 link_id;
+	bool include_enh_crit_update = hostapd_eht_include_enh_crit_update(hapd, sta);
 
 	if (hapd->mld->eml_disable)
 		eht_ml_len -= 2; /* EML Capabilities (2) */
@@ -1127,7 +1147,7 @@ static size_t hostapd_eid_eht_ml_len(struct hostapd_data *hapd,
 		eht_ml_len++;
 
 	/* Enhanced Critical Updates Information (1) in common info */
-	if (hostapd_is_uhr_enabled(hapd))
+	if (include_enh_crit_update)
 		eht_ml_len++;
 
 	for (link_id = 0; info && link_id < ARRAY_SIZE(info->links);
@@ -1148,7 +1168,7 @@ static size_t hostapd_eid_eht_ml_len(struct hostapd_data *hapd,
 
 		/* Enhanced Critical Updates Information (1) in per-STA profile
 		 */
-		if (include_bpcc && hostapd_is_uhr_enabled(hapd))
+		if (include_bpcc && include_enh_crit_update)
 			sta_len++;
 
 		/* Element data and (fragmentation) headers */
@@ -1174,8 +1194,8 @@ u8 * hostapd_eid_eht_ml_beacon(struct hostapd_data *hapd,
 			       struct mld_info *info,
 			       u8 *eid, bool include_mld_id)
 {
-	eid = hostapd_eid_eht_basic_ml_common(hapd, eid, info, include_mld_id,
-					      false);
+	eid = hostapd_eid_eht_basic_ml_common(hapd, eid, info, NULL,
+					      include_mld_id, false);
 	return hostapd_eid_eht_reconf_ml(hapd, eid);
 }
 
@@ -1188,7 +1208,7 @@ u8 * hostapd_eid_eht_ml_assoc(struct hostapd_data *hapd, struct sta_info *info,
 		return eid;
 
 	eid = hostapd_eid_eht_basic_ml_common(hapd, eid, &info->mld_info,
-					      false, true);
+					      info, false, true);
 	ap_sta_free_sta_profile(&info->mld_info);
 	return hostapd_eid_eht_reconf_ml(hapd, eid);
 }
@@ -1199,7 +1219,7 @@ size_t hostapd_eid_eht_ml_beacon_len(struct hostapd_data *hapd,
 				     bool include_mld_id)
 {
 	include_mld_id &= hostapd_get_mld_id(hapd);
-	return hostapd_eid_eht_ml_len(hapd, info, include_mld_id, false);
+	return hostapd_eid_eht_ml_len(hapd, info, NULL, include_mld_id, false);
 }
 
 
@@ -2336,7 +2356,8 @@ hostapd_send_link_reconf_resp(struct hostapd_data *hapd,
 		 * once mac80211 is fixed to match the standard (or this comment
 		 * be removed if the standard is modified to match
 		 * implementation). */
-		mle_len = hostapd_eid_eht_ml_len(hapd, &mld, false, true);
+		mle_len = hostapd_eid_eht_ml_len(hapd, &mld, assoc_sta,
+						 false, true);
 		len += mle_len;
 	}
 
@@ -2442,7 +2463,7 @@ hostapd_send_link_reconf_resp(struct hostapd_data *hapd,
 		 * be removed if the standard is modified to match
 		 * implementation). */
 		mle_pos = hostapd_eid_eht_basic_ml_common(hapd, mle_pos, &mld,
-							  false, true);
+							  assoc_sta, false, true);
 		if ((size_t) (mle_pos - pos) != mle_len) {
 			wpa_printf(MSG_DEBUG,
 				   "MLD: Unexpected MLE length: %td != %zu",
