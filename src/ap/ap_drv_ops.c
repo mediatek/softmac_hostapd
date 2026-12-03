@@ -1640,22 +1640,25 @@ int hostapd_drv_get_aval_bss_color_bmp(struct hostapd_data *hapd,
 
 int hostapd_drv_txpower_ctrl(struct hostapd_data *hapd)
 {
-	s8 link_id = -1, sku_idx = hapd->iconf->sku_idx, ret = 0, i;
-	s8 **afc_power_table = NULL;
+	s8 link_id = -1, sku_idx = hapd->iconf->sku_idx, ret = 0;
+	s8 *afc_power_table = NULL;
 	bool lpi_mode = false;
 
 	if (!hapd->driver || !hapd->driver->txpower_ctrl)
 		return 0;
 
+#ifdef CONFIG_IEEE80211BE
 	if (hapd->conf->mld_ap)
 		link_id = hapd->mld_link_id;
+#endif /* CONFIG_IEEE80211BE */
 
 #ifdef CONFIG_AFC
 	lpi_mode = hapd->iface->afc.lpi_mode;
 	if (hapd->iface->current_mode->is_6ghz &&
 	    he_reg_is_sp(hapd->iface->conf->he_6ghz_reg_pwr_type) &&
 	    !hapd->iface->afc.lpi_mode) {
-		ret = hostapd_afc_translate_table(hapd->iface, &afc_power_table);
+		afc_power_table = os_zalloc(MAX_CHANNEL_NUM_6G * afc_power_table_num * sizeof(s8));
+		ret = hostapd_afc_translate_table(hapd->iface, afc_power_table);
 		if (ret)
 			goto out;
 	}
@@ -1672,9 +1675,6 @@ int hostapd_drv_txpower_ctrl(struct hostapd_data *hapd)
 					 lpi_mode);
 out:
 #ifdef CONFIG_AFC
-	if (afc_power_table)
-		for (i = 0; i < MAX_CHANNEL_NUM_6G; i++)
-			os_free(afc_power_table[i]);
 	os_free(afc_power_table);
 #endif /* CONFIG_AFC */
 	return ret;

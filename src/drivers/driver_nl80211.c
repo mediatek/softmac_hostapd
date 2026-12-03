@@ -16886,7 +16886,7 @@ fail:
 }
 
 static int nl80211_txpower_ctrl(void *priv, u8 lpi_psd, s8 sku_idx, u8 lpi_bcn_enhance,
-				s8 link_id, s8 **power_table, u8 lpi_mode)
+				s8 link_id, s8 *power_table, u8 lpi_mode)
 {
 	struct i802_bss *bss = priv;
 	struct wpa_driver_nl80211_data *drv = bss->drv;
@@ -16923,7 +16923,7 @@ static int nl80211_txpower_ctrl(void *priv, u8 lpi_psd, s8 sku_idx, u8 lpi_bcn_e
 		nla_put_u8(msg, MTK_VENDOR_ATTR_TXPOWER_CTRL_LINK_ID, link_id);
 
 #ifdef CONFIG_AFC
-	if (power_table && *power_table) {
+	if (power_table) {
 		nla_put(msg, MTK_VENDOR_ATTR_TXPOWER_CTRL_AFC_TABLE,
 		        MAX_CHANNEL_NUM_6G * afc_power_table_num, power_table);
 	}

@@ -5812,7 +5812,7 @@ struct wpa_driver_ops {
 	* @lpi_mode: specify the current mode is whether lpi
 	*/
 	int (*txpower_ctrl)(void *priv, u8 lpi_psd, s8 sku_idx, u8 lpi_bcn_enhance,
-			    s8 link_id, s8 **power_table, u8 lpi_mode);
+			    s8 link_id, s8 *power_table, u8 lpi_mode);
 	/**
 	* get_vif_radio_mask - get the radio mask of the interface
 	* @priv: Private driver interface data

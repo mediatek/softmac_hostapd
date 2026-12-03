@@ -1269,14 +1269,14 @@ int hostap_afc_get_chan_max_eirp_power(struct hostapd_iface *iface, bool psd,
 	return -EINVAL;
 }
 
-void hostapd_afc_init_power_table(s8 ***power_table)
+void hostapd_afc_init_power_table(s8 *power_table)
 {
 	int table_idx, bw;
 	s8 *chan_power_list;
 
 	/* init power table */
 	for (table_idx = 0; table_idx < MAX_CHANNEL_NUM_6G; table_idx++) {
-		chan_power_list = (*power_table)[table_idx];
+		chan_power_list = &power_table[table_idx * afc_power_table_num];
 		for (bw = 0; bw < afc_power_table_num; bw++)
 			chan_power_list[bw] = AFC_INVALID_POWER;
 	}
@@ -1291,7 +1291,7 @@ void hostapd_afc_parse_bw320(int table_idx, s8 *power_list)
 		power_list[afc_power_bw320_1] = AFC_INVALID_POWER;
 }
 
-int hostapd_afc_parse_psd_to_dbm(struct hostapd_iface *iface, s8 ***power_table)
+int hostapd_afc_parse_psd_to_dbm(struct hostapd_iface *iface, s8 *power_table)
 {
 	int i, freq, channel, bw, target_power;
 	s8 *chan_power_list;
@@ -1310,7 +1310,7 @@ int hostapd_afc_parse_psd_to_dbm(struct hostapd_iface *iface, s8 ***power_table)
 		if (table_idx >= MAX_CHANNEL_NUM_6G)
 			return -EINVAL;
 
-		chan_power_list = (*power_table)[table_idx];
+		chan_power_list = &power_table[table_idx * afc_power_table_num];
 		for (bw = afc_power_bw20; bw < afc_power_bw320_2; bw++) {
 			target_power = freq_range->max_psd * 2 + PSD_TO_DBM_OFFSET +
 				bw * DOUBLE_BW_POWER;
@@ -1323,7 +1323,7 @@ int hostapd_afc_parse_psd_to_dbm(struct hostapd_iface *iface, s8 ***power_table)
 	return 0;
 }
 
-int hostapd_afc_parse_eirp_to_dbm(struct hostapd_iface *iface, s8 ***power_table)
+int hostapd_afc_parse_eirp_to_dbm(struct hostapd_iface *iface, s8 *power_table)
 {
 	int i, bw, target_power;
 	s8 *chan_power_list;
@@ -1337,7 +1337,7 @@ int hostapd_afc_parse_eirp_to_dbm(struct hostapd_iface *iface, s8 ***power_table
 		if (table_idx >= MAX_CHANNEL_NUM_6G)
 			return -EINVAL;
 
-		chan_power_list = (*power_table)[table_idx];
+		chan_power_list = &power_table[table_idx * afc_power_table_num];
 		for (bw = afc_power_bw20; bw <= afc_power_bw320_1; bw++) {
 			if (chan_info->power[bw] == AFC_INVALID_POWER)
 				continue;
@@ -1402,18 +1402,19 @@ int afc_get_ru_be_offset(int bw, int *target_bw, int *offset)
 	return 0;
 }
 
-int hostapd_afc_fill_wide_bandwidth_power(s8 ***power_table)
+int hostapd_afc_fill_wide_bandwidth_power(s8 *power_table)
 {
 	int table_idx, bw;
 	s8 *chan_power_list;
 
 	for (table_idx = 0; table_idx < MAX_CHANNEL_NUM_6G; table_idx++) {
-		int target_power, ru26_power;
+		int target_power, ru26_power, ch_offset;
 
-		if ((*power_table)[table_idx][afc_power_bw20] == AFC_INVALID_POWER)
+		ch_offset = table_idx * afc_power_table_num;
+		if (power_table[ch_offset + afc_power_bw20] == AFC_INVALID_POWER)
 			continue;
 
-		chan_power_list = (*power_table)[table_idx];
+		chan_power_list = &power_table[ch_offset];
 
 		/* Check wide bandwidth power minimum or valid. */
 		for (bw = afc_power_bw40; bw <= afc_power_bw320_2; bw++) {
@@ -1447,11 +1448,13 @@ int hostapd_afc_fill_wide_bandwidth_power(s8 ***power_table)
 				first_ch = table_idx - table_idx % bw_ch_num;
 			last_ch = first_ch + bw_ch_num;
 			for (int ch = first_ch; ch < last_ch; ch++) {
-				if ((*power_table)[ch][bw] == AFC_INVALID_POWER) {
+				int ch_offset2 = ch * afc_power_table_num;
+
+				if (power_table[ch_offset2 + bw] == AFC_INVALID_POWER) {
 					target_power = AFC_INVALID_POWER;
 					break;
 				}
-				target_power = MIN((*power_table)[ch][bw], target_power);
+				target_power = MIN(power_table[ch_offset2 + bw], target_power);
 			}
 			chan_power_list[bw] = target_power;
 		}
@@ -1481,29 +1484,12 @@ int hostapd_afc_fill_wide_bandwidth_power(s8 ***power_table)
 
 
 int hostapd_afc_translate_table(struct hostapd_iface *iface,
-				s8 ***power_table)
+				s8 *power_table)
 {
-	int i, ret;
+	int ret;
 
-	if (!iface->afc.data_valid)
+	if (!iface->afc.data_valid || !power_table)
 		return -EINVAL;
-
-	/* afc response that there is no avialible bandwidth to use */
-	if (!hostapd_afc_has_usable_chans(iface))
-		return 0;
-
-	*power_table = (s8**)os_zalloc(MAX_CHANNEL_NUM_6G * sizeof(s8*));
-
-	if (!(*power_table))
-		return -ENOMEM;
-
-	for (i = 0; i < MAX_CHANNEL_NUM_6G; i++) {
-		(*power_table)[i] = (s8*)os_zalloc(afc_power_table_num * sizeof(s8));
-		if (!(*power_table)[i]) {
-			ret = -ENOMEM;
-			goto out;
-		}
-	}
 
 	hostapd_afc_init_power_table(power_table);
 
