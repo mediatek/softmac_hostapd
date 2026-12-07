@@ -2920,11 +2920,30 @@ static void ieee802_11_send_eml_omn(struct hostapd_data *hapd,
 }
 
 
+/* Dialog Token + EML Control */
+#define EML_OMN_FIXED_LEN 2
+
+/* EML OMN length implied by EML Control (802.11be 9.6.35.8) */
+static size_t ieee802_11_eml_omn_emlsr_len(u8 control)
+{
+	size_t len = EML_OMN_FIXED_LEN;
+
+	if (control & (EHT_EML_OMN_CONTROL_EMLSR_MODE |
+		       EHT_EML_OMN_CONTROL_EMLMR_MODE))
+		len += 2; /* EMLSR Link Bitmap */
+	if (control & EHT_EML_OMN_CONTROL_EMLSR_PARA_UPDATE_COUNT)
+		len += 1; /* EMLSR Parameter Update */
+
+	return len;
+}
+
+
 static void ieee802_11_rx_eml_omn(struct hostapd_data *hapd,
 				  const u8 *addr, const u8 *frm,
 				  size_t len)
 {
 	struct eml_omn_element *omn_ie;
+	size_t copy_len;
 
 	if (hapd->iconf->eml_disable) {
 		wpa_printf(MSG_ERROR,
@@ -2935,12 +2954,28 @@ static void ieee802_11_rx_eml_omn(struct hostapd_data *hapd,
 		return;
 	}
 
+	if (len < EML_OMN_FIXED_LEN) {
+		wpa_printf(MSG_ERROR,
+			   "EML: Drop truncated EML Operating Mode Notification from "
+			   MACSTR " (len=%zu)", MAC2STR(addr), len);
+		return;
+	}
+
+	copy_len = ieee802_11_eml_omn_emlsr_len(frm[1]);
+	if (len < copy_len) {
+		wpa_printf(MSG_ERROR,
+			   "EML: Drop malformed EML Operating Mode Notification from "
+			   MACSTR " (len=%zu expected=%zu)",
+			   MAC2STR(addr), len, copy_len);
+		return;
+	}
+
 	/* EML Operating Mode Notification IE */
 	omn_ie = os_zalloc(sizeof(struct eml_omn_element));
 	if (omn_ie == NULL)
 		return;
 
-	os_memcpy(omn_ie, frm, len);
+	os_memcpy(omn_ie, frm, copy_len);
 
 	if (omn_ie->control & EHT_EML_OMN_CONTROL_EMLMR_MODE) {
 		wpa_printf(MSG_ERROR,
@@ -2957,7 +2992,9 @@ static void ieee802_11_rx_eml_omn(struct hostapd_data *hapd,
 			     EHT_EML_OMN_CONTROL_INDEV_COEX_ACTIVITIES);
 
 	if (hapd->iconf->eml_resp) {
-		ieee802_11_send_eml_omn(hapd, addr, omn_ie, len);
+		ieee802_11_send_eml_omn(hapd, addr, omn_ie,
+					ieee802_11_eml_omn_emlsr_len(
+						omn_ie->control));
 		wpa_printf(MSG_ERROR, "EML: AP send EML Operating Mode Fotification to "
 				       MACSTR,
 				       MAC2STR(addr));
@@ -3551,7 +3588,7 @@ void ieee802_11_rx_protected_eht_action(struct hostapd_data *hapd,
 				   "MLD: Link Reconf Request processing failed");
 		return;
 	case WLAN_PROT_EHT_EML_OPMODE_NOTIF:
-		if (!info->common_info.eml_capa & EHT_ML_EML_CAPA_EMLSR_SUPP) {
+		if (!(info->common_info.eml_capa & EHT_ML_EML_CAPA_EMLSR_SUPP)) {
 			wpa_printf(MSG_ERROR, "EHT: Fail, Station does not support EMLSR!");
 			return;
 		}
