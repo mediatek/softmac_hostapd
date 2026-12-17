@@ -11842,6 +11842,7 @@ static int driver_nl80211_link_remove(void *priv, enum wpa_driver_if_type type,
 {
 	struct i802_bss *bss = priv;
 	struct wpa_driver_nl80211_data *drv = bss->drv;
+	void *ctx;
 	int ret;
 
 	if (type == WPA_IF_AP_VLAN)
@@ -11854,20 +11855,24 @@ static int driver_nl80211_link_remove(void *priv, enum wpa_driver_if_type type,
 		   "nl80211: Teardown AP(%s) link %d (type=%d ifname=%s links=0x%x)",
 		   bss->ifname, link_id, type, ifname, bss->valid_links);
 
+	/* Keep the context of the link being torn down for the MLD interface
+	 * freed notification below. The link may have never been added (e.g.,
+	 * add link failed), in which case flink->ctx is not valid. */
+	ctx = bss->ctx;
+
 	nl80211_remove_link(bss, link_id);
 
-	if (drv->ctx == bss->ctx) {
+	if (drv->ctx == bss->ctx)
 		eloop_cancel_timeout(wpa_driver_nl80211_send_rfkill,
 				     drv, drv->ctx);
+
+	/* Move the context to a remaining link. If there is none, the
+	 * interface is removed below, so keep the context as is. */
+	if (bss->valid_links) {
+		if (drv->ctx == bss->ctx)
+			drv->ctx = bss->flink->ctx;
 		bss->ctx = bss->flink->ctx;
-		drv->ctx = bss->ctx;
 	} else {
-		bss->ctx = bss->flink->ctx;
-	}
-
-	if (!bss->valid_links) {
-		void *ctx = bss->ctx;
-
 		wpa_printf(MSG_DEBUG,
 			   "nl80211: No more links remaining, so remove interface");
 		ret = wpa_driver_nl80211_if_remove(bss, type, ifname);
