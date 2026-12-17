@@ -4061,10 +4061,45 @@ int hostapd_enable_bss(struct hostapd_data *hapd)
 
 
 #ifdef CONFIG_IEEE80211BE
+/*
+ * Collect the BSSes affiliated with the AP MLD of hapd. A link whose interface
+ * was disabled together with its last BSS is no longer in mld->links, so walk
+ * the interfaces instead. Disabling/enabling an interface also modifies
+ * mld->links, so callers must not iterate it while doing so.
+ */
+static size_t hostapd_mld_get_links(struct hostapd_data *hapd,
+				    struct hostapd_data **links)
+{
+	struct hapd_interfaces *interfaces = hapd->iface->interfaces;
+	size_t i, j, num = 0;
+
+	for (i = 0; i < interfaces->count && num < MAX_NUM_MLD_LINKS; i++) {
+		struct hostapd_iface *iface = interfaces->iface[i];
+
+		if (!iface)
+			continue;
+
+		/* An AP MLD has at most one link per interface */
+		for (j = 0; j < iface->num_bss; j++) {
+			struct hostapd_data *h = iface->bss[j];
+
+			if (h->conf->mld_ap && h->mld == hapd->mld) {
+				links[num++] = h;
+				break;
+			}
+		}
+	}
+
+	return num;
+}
+
+
 int hostapd_enable_mld(struct hostapd_data *hapd)
 {
+	struct hostapd_data *links[MAX_NUM_MLD_LINKS];
 	struct hostapd_mld *mld;
 	struct hostapd_data *h;
+	size_t i, num_links;
 	int ret = 0;
 
 	if (!hapd || !hostapd_is_mld_ap(hapd)) {
@@ -4084,8 +4119,10 @@ int hostapd_enable_mld(struct hostapd_data *hapd)
 		return 0;
 	}
 
+	num_links = hostapd_mld_get_links(hapd, links);
 	mld->started = true;
-	for_each_mld_link(h, hapd) {
+	for (i = 0; i < num_links; i++) {
+		h = links[i];
 		ret = hostapd_enable_bss(h);
 
 		if (ret) {
@@ -4178,10 +4215,12 @@ int hostapd_disable_bss(struct hostapd_data *hapd)
 #ifdef CONFIG_IEEE80211BE
 int hostapd_disable_mld(struct hostapd_data *hapd)
 {
+	struct hostapd_data *links[MAX_NUM_MLD_LINKS];
 	struct hapd_interfaces *interfaces;
 	struct hostapd_mld *mld;
 	struct hostapd_data *h;
-	int remain_mld = 0, i;
+	int remain_mld = 0, ret = 0;
+	size_t i, num_links;
 
 	if (!hostapd_is_mld_ap(hapd)) {
 		wpa_printf(MSG_ERROR,
@@ -4214,7 +4253,9 @@ int hostapd_disable_mld(struct hostapd_data *hapd)
 		return -1;
 	}
 
-	for_each_mld_link(h, hapd) {
+	num_links = hostapd_mld_get_links(hapd, links);
+	for (i = 0; i < num_links; i++) {
+		h = links[i];
 		if (h->csa_in_progress || h->cca_in_progress ||
 		    hostapd_is_attlm_active(h)) {
 			wpa_printf(MSG_ERROR, "Cannot disable MLD during CSA/CCA/ATTLM");
@@ -4222,12 +4263,22 @@ int hostapd_disable_mld(struct hostapd_data *hapd)
 		}
 	}
 
-	for_each_mld_link(h, hapd)
-		hostapd_disable_bss(h);
+	/*
+	 * Disabling the last BSS of an interface disables the interface and
+	 * removes the link from mld->links, so use the collected links.
+	 */
+	for (i = 0; i < num_links; i++) {
+		h = links[i];
+		if (hostapd_disable_bss(h) < 0) {
+			wpa_printf(MSG_ERROR, "Disabling link id %d fails",
+				   h->mld_link_id);
+			ret = -1;
+		}
+	}
 
 	mld->started = false;
 
-	return 0;
+	return ret;
 }
 #endif /* CONFIG_IEEE80211BE */
 
