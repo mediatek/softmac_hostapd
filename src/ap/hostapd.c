@@ -1462,6 +1462,9 @@ static int hostapd_start_beacon(struct hostapd_data *hapd,
 {
 	struct hostapd_bss_config *conf = hapd->conf;
 
+	if (!hostapd_bss_is_enabled(hapd))
+		goto skip_set_beacon;
+
 	if (ieee802_11_set_beacon(hapd) < 0)
 		return -1;
 
@@ -1488,6 +1491,7 @@ static int hostapd_start_beacon(struct hostapd_data *hapd,
 	}
 #endif /* CONFIG_IEEE80211BE */
 
+skip_set_beacon:
 	if (hapd->driver && hapd->driver->set_operstate)
 		hapd->driver->set_operstate(hapd->drv_priv, 1);
 
@@ -4046,17 +4050,169 @@ int hostapd_reload_bss_only(struct hostapd_data *bss)
 }
 
 
-int hostapd_enable_bss(struct hostapd_data *hapd)
+/*
+ * The interface is enabled but not in a stable state: still in its setup
+ * phases (COUNTRY_UPDATE, ACS, HT_SCAN, DFS, NO_IR), in a CSA/CCA countdown,
+ * or stopped by netifd/ucode (ENABLED, but no BSS is beaconing).
+ */
+static bool hostapd_iface_is_busy(struct hostapd_iface *iface)
 {
-	if (hapd->beacon_set_done)
-		return 0;
+	size_t i;
 
-	if (hapd->conf->bss_load_update_period && bss_load_update_init(hapd)) {
-		wpa_printf(MSG_ERROR, "BSS Load initialization failed");
+	if (!iface->bss[0]->drv_priv)
+		return false;
+
+	if (iface->state != HAPD_IFACE_ENABLED) {
+		wpa_printf(MSG_INFO, "Interface %s is busy: %s state",
+			   iface->conf->bss[0]->iface,
+			   hostapd_state_text(iface->state));
+		return true;
+	}
+
+	if (hostapd_csa_in_progress(iface)) {
+		wpa_printf(MSG_INFO,
+			   "Interface %s is busy: channel switch is ongoing",
+			   iface->conf->bss[0]->iface);
+		return true;
+	}
+
+	/* In UP, at least one BSS is beaconing */
+	for (i = 0; i < iface->num_bss; i++) {
+		struct hostapd_data *h = iface->bss[i];
+
+#ifdef CONFIG_IEEE80211AX
+		if (h->cca_in_progress) {
+			wpa_printf(MSG_INFO,
+				   "Interface %s is busy: color change is ongoing",
+				   h->conf->iface);
+			return true;
+		}
+#endif /* CONFIG_IEEE80211AX */
+
+		if (h->beacon_set_done)
+			return false;
+	}
+
+	wpa_printf(MSG_INFO, "Interface %s is busy: stopped",
+		   iface->conf->bss[0]->iface);
+	return true;
+}
+
+
+/*
+ * The MBSSID TX BSS carries the whole MBSSID set, so it is disabled and
+ * enabled together with all the BSSes of the interface. This also overrides
+ * the state of nontransmitted BSSes that were disabled on their own.
+ */
+static void hostapd_set_user_disabled(struct hostapd_data *hapd, bool disabled)
+{
+	struct hostapd_iface *iface = hapd->iface;
+	size_t i;
+
+	if (!hapd->iconf->mbssid || hapd != hostapd_mbssid_get_tx_bss(hapd)) {
+		hapd->user_disabled = disabled;
+		return;
+	}
+
+	for (i = 0; i < iface->num_bss; i++)
+		iface->bss[i]->user_disabled = disabled;
+}
+
+
+/*
+ * A nontransmitted BSS is advertised in the MBSSID element of the TX BSS, so
+ * rebuild the TX BSS beacon after its state changes.
+ * Only the TX BSS beacon is rebuilt; other beacons (e.g., colocated RNR) are
+ * not updated, for performance reasons.
+ */
+static int hostapd_mbssid_update_tx_beacon(struct hostapd_data *hapd)
+{
+	struct hostapd_data *tx_bss = hostapd_mbssid_get_tx_bss(hapd);
+
+	if (ieee802_11_set_beacon_per_bss_only(tx_bss) < 0) {
+		wpa_printf(MSG_ERROR,
+			   "Failed to update the beacon of TX BSS '%s'",
+			   tx_bss->conf->iface);
 		return -1;
 	}
 
-	return ieee802_11_set_beacon_per_bss_only(hapd);
+	return 0;
+}
+
+
+int hostapd_enable_bss(struct hostapd_data *hapd)
+{
+	struct hostapd_iface *iface = hapd->iface;
+	struct hostapd_data *tx_bss = hostapd_mbssid_get_tx_bss(hapd);
+	bool mbssid_nontx = hapd->iconf->mbssid && hapd != tx_bss;
+
+	if (hostapd_bss_is_enabled(hapd)) {
+		wpa_printf(MSG_DEBUG,
+			   "The BSS is enabled, skip the ENABLE_BSS command");
+		return 0;
+	}
+
+	if (hostapd_iface_is_busy(iface))
+		return -1;
+
+	if (mbssid_nontx &&
+	    (!hostapd_bss_is_enabled(tx_bss) || !tx_bss->beacon_set_done)) {
+		wpa_printf(MSG_ERROR,
+			   "Cannot enable nontransmitted BSS '%s': TX BSS '%s' is not beaconing",
+			   hapd->conf->iface, tx_bss->conf->iface);
+		return -1;
+	}
+
+	if (!iface->bss[0]->drv_priv) {
+		wpa_printf(MSG_DEBUG,
+			   "Enable the first BSS or TX BSS '%s' along with "
+			   "the interface", hapd->conf->iface);
+
+		/* Clear before enabling, so the setup starts the beacons */
+		hostapd_set_user_disabled(hapd, 0);
+		if (hostapd_enable_iface(iface) < 0) {
+			wpa_printf(MSG_ERROR,
+				   "Failed to enable the interface");
+			hostapd_disable_iface(iface);
+			hostapd_set_user_disabled(hapd, 1);
+			return -1;
+		}
+
+		return 0;
+	}
+
+	/* The driver dropped the group keys when the AP was stopped */
+	if (hapd->wpa_auth)
+		wpa_auth_reconfig_group_keys(hapd->wpa_auth);
+	else
+		hostapd_reconfig_encryption(hapd);
+
+	hostapd_set_user_disabled(hapd, 0);
+	if (ieee802_11_set_beacon_per_bss_only(hapd)) {
+		wpa_printf(MSG_ERROR, "Failed to start beaconing on BSS '%s'",
+			   hapd->conf->iface);
+		goto fail;
+	}
+
+	if (mbssid_nontx && hostapd_mbssid_update_tx_beacon(hapd) < 0) {
+		wpa_printf(MSG_ERROR, "Failed to update beaconing on TX BSS");
+		goto fail;
+	}
+
+	if (hapd->conf->bss_load_update_period && bss_load_update_init(hapd)) {
+		wpa_printf(MSG_ERROR, "BSS Load initialization failed");
+		goto fail;
+	}
+
+	return 0;
+fail:
+	hostapd_set_user_disabled(hapd, 1);
+	/* Remove it from the TX BSS beacon if it was already added */
+	if (mbssid_nontx)
+		hostapd_mbssid_update_tx_beacon(hapd);
+	hostapd_drv_stop_ap(hapd);
+	hapd->beacon_set_done = 0;
+	return -1;
 }
 
 
@@ -4117,6 +4273,15 @@ int hostapd_enable_mld(struct hostapd_data *hapd)
 	if (mld->started) {
 		wpa_printf(MSG_DEBUG, "AP MLD is already enabled");
 		return 0;
+	}
+
+	for_each_mld_link(h, hapd) {
+		if (h->iconf->mbssid) {
+			wpa_printf(MSG_ERROR,
+				   "Cannot enable MLD: link %d belongs to an "
+				   "MBSSID group", h->mld_link_id);
+			return -1;
+		}
 	}
 
 	num_links = hostapd_mld_get_links(hapd, links);
@@ -4192,23 +4357,60 @@ int hostapd_disable_iface(struct hostapd_iface *hapd_iface)
 int hostapd_disable_bss(struct hostapd_data *hapd)
 {
 	struct hostapd_iface *iface = hapd->iface;
-	int i, remain_bss = 0;
+	struct hostapd_data *h;
+	int remain_bss = 0;
+	size_t i;
+	bool mbssid_tx = hapd->iconf->mbssid &&
+			 hostapd_mbssid_get_tx_bss(hapd) == hapd;
+	bool mbssid_nontx = hapd->iconf->mbssid && !mbssid_tx;
 
-	if (!hapd->beacon_set_done)
-		return 0;
-
-	for (i = 0; i < iface->num_bss; i++)
-		remain_bss += iface->bss[i]->beacon_set_done ? 1 : 0;
-
-	if (remain_bss == 1) {
-		wpa_printf(MSG_ERROR, "Cannot disable last BSS");
+	if (hostapd_iface_is_busy(iface))
 		return -1;
+
+	if (!hostapd_bss_is_enabled(hapd) || !hapd->beacon_set_done) {
+		hostapd_set_user_disabled(hapd, 1);
+		wpa_printf(MSG_DEBUG,
+			   "The BSS is disabled, skip the DISABLE_BSS command");
+		return 0;
 	}
 
-	hapd->beacon_set_done = 0;
+	for (i = 0; i < iface->num_bss; i++) {
+		h = iface->bss[i];
+		remain_bss += (h->beacon_set_done && !h->user_disabled)? 1 : 0;
+	}
+
+	if (remain_bss == 1 || mbssid_tx) {
+		hostapd_set_user_disabled(hapd, 1);
+		wpa_printf(MSG_DEBUG,
+			   "Disabling the %s '%s', disable the interface",
+			   mbssid_tx ? "TX BSS" : "last BSS", hapd->conf->iface);
+
+		if (hostapd_disable_iface(iface) < 0) {
+			wpa_printf(MSG_ERROR,
+				   "Failed to disable the interface");
+			return -1;
+		}
+
+		return 0;
+	}
+
+	/*
+	 * Remove the nontransmitted BSS from the TX BSS beacon before stopping
+	 * it, so it is not advertised while it is down.
+	 */
+	if (mbssid_nontx) {
+		hostapd_set_user_disabled(hapd, 1);
+		hostapd_mbssid_update_tx_beacon(hapd);
+	}
+
 	bss_load_update_deinit(hapd);
 	hostapd_bss_deinit_no_free(hapd);
-	return hostapd_drv_stop_ap(hapd);
+	if (hostapd_drv_stop_ap(hapd))
+		wpa_printf(MSG_ERROR, "Failed to stop AP '%s'", hapd->conf->iface);
+	hapd->beacon_set_done = 0;
+	hostapd_set_user_disabled(hapd, 1);
+
+	return 0;
 }
 
 
@@ -4259,6 +4461,13 @@ int hostapd_disable_mld(struct hostapd_data *hapd)
 		if (h->csa_in_progress || h->cca_in_progress ||
 		    hostapd_is_attlm_active(h)) {
 			wpa_printf(MSG_ERROR, "Cannot disable MLD during CSA/CCA/ATTLM");
+			return -1;
+		}
+
+		if (h->iconf->mbssid) {
+			wpa_printf(MSG_ERROR,
+				   "Cannot disable MLD: link %d belongs to an "
+				   "MBSSID group", h->mld_link_id);
 			return -1;
 		}
 	}

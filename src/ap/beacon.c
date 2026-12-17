@@ -2889,6 +2889,10 @@ static int __ieee802_11_set_beacon(struct hostapd_data *hapd)
 	int res, ret = -1, i;
 	struct hostapd_hw_modes *mode;
 
+	/* Not set up, or disabled by DISABLE_BSS */
+	if (!hostapd_bss_is_enabled(hapd))
+		return 0;
+
 #ifdef CONFIG_IEEE80211BE
 	/* skip setting beacon if other links are not started yet */
 	if (hapd->conf->mld_ap && !hapd->mld->started && hapd->beacon_set_done)

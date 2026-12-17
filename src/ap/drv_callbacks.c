@@ -2680,7 +2680,7 @@ static void hostapd_event_color_change(struct hostapd_data *hapd, bool success)
 static void hostapd_iface_enable(struct hostapd_data *hapd)
 {
 	wpa_msg(hapd->msg_ctx, MSG_INFO, INTERFACE_ENABLED);
-	if (hapd->disabled && hapd->started) {
+	if (hapd->disabled && hapd->started && !hapd->user_disabled) {
 		hapd->disabled = 0;
 		/*
 		 * Try to re-enable interface if the driver stopped it
@@ -2812,6 +2812,14 @@ static void hostapd_event_pp_bitmap_update(struct hostapd_data *hapd,
 	for (i = 0; i < iface->num_bss; i++) {
 		ieee802_11_set_bss_critical_update(iface->bss[i],
 						   BSS_CRIT_UPDATE_EVENT_CSA);
+
+		/*
+		 * A user disabled BSS is not beaconing, so there is nothing to
+		 * switch. It picks up the new channel from iface/iconf when it
+		 * is enabled again.
+		 */
+		if (!hostapd_bss_is_enabled(iface->bss[i]))
+			continue;
 
 		err = hostapd_switch_channel(iface->bss[i], &csa_settings);
 		if (err)

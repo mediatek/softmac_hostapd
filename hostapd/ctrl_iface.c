@@ -1509,13 +1509,50 @@ static int hostapd_ctrl_iface_get(struct hostapd_data *hapd, char *cmd,
 }
 
 
+/*
+ * ENABLE/DISABLE act on the whole interface, so they also clear/set the
+ * user_disabled flag of every BSS. If enabling fails, the interface and all
+ * of its BSSes stay disabled.
+ */
+static void
+hostapd_ctrl_iface_set_user_disabled(struct hostapd_iface *iface, int disabled)
+{
+	size_t i;
+
+	for (i = 0; i < iface->num_bss; i++)
+		iface->bss[i]->user_disabled = disabled;
+}
+
+
 static int hostapd_ctrl_iface_enable(struct hostapd_iface *iface)
 {
+	if (iface->bss[0]->drv_priv) {
+		wpa_printf(MSG_INFO, "Interface %s already enabled",
+			   iface->conf->bss[0]->iface);
+		return 0;
+	}
+
+	hostapd_ctrl_iface_set_user_disabled(iface, 0);
 	if (hostapd_enable_iface(iface) < 0) {
 		wpa_printf(MSG_ERROR, "Enabling of interface failed");
+		hostapd_ctrl_iface_set_user_disabled(iface, 1);
 		return -1;
 	}
 	return 0;
+}
+
+
+static int hostapd_ctrl_iface_enable_all(struct hapd_interfaces *interfaces)
+{
+	size_t i;
+	int ret = 0;
+
+	for (i = 0; i < interfaces->count; i++) {
+		if (hostapd_ctrl_iface_enable(interfaces->iface[i]))
+			ret = -1;
+	}
+
+	return ret;
 }
 
 
@@ -1559,11 +1596,32 @@ static int hostapd_ctrl_iface_reload_bss(struct hostapd_data *bss)
 
 static int hostapd_ctrl_iface_disable(struct hostapd_iface *iface)
 {
+	hostapd_ctrl_iface_set_user_disabled(iface, 1);
+	if (!iface->bss[0]->drv_priv) {
+		wpa_printf(MSG_INFO, "Interface %s already disabled",
+			   iface->conf->bss[0]->iface);
+		return 0;
+	}
+
 	if (hostapd_disable_iface(iface) < 0) {
 		wpa_printf(MSG_ERROR, "Disabling of interface failed");
 		return -1;
 	}
 	return 0;
+}
+
+
+static int hostapd_ctrl_iface_disable_all(struct hapd_interfaces *interfaces)
+{
+	size_t i;
+	int ret = 0;
+
+	for (i = 0; i < interfaces->count; i++) {
+		if (hostapd_ctrl_iface_disable(interfaces->iface[i]))
+			ret = -1;
+	}
+
+	return ret;
 }
 
 
@@ -1575,11 +1633,6 @@ static int hostapd_ctrl_iface_disable_bss(struct hostapd_data *hapd)
 		return -1;
 	}
 #endif /* CONFIG_IEEE80211BE */
-
-	if (hapd->csa_in_progress || hapd->cca_in_progress) {
-		wpa_printf(MSG_ERROR, "Cannot disable BSS during CSA or CCA");
-		return -1;
-	}
 
 	if (hostapd_disable_bss(hapd) < 0) {
 		wpa_printf(MSG_ERROR, "Disabling of BSS failed");
@@ -2638,7 +2691,7 @@ static int hostapd_ctrl_iface_chan_switch(struct hostapd_iface *iface,
 	bool background_radar, bw_changed, cac_required = false;
 	unsigned int i;
 	unsigned int num_err = 0;
-	int err = 0;
+	int err = 0, num_switched = 0;
 
 	ret = hostapd_parse_csa_settings(iface, pos, &settings);
 	if (ret)
@@ -2744,6 +2797,15 @@ static int hostapd_ctrl_iface_chan_switch(struct hostapd_iface *iface,
 		hostapd_chan_switch_config(iface->bss[i],
 					   &settings.freq_params);
 
+		/*
+		 * A user disabled BSS is not beaconing, so there is nothing to
+		 * switch. It picks up the new channel from iface/iconf when it
+		 * is enabled again.
+		 */
+		if (!hostapd_bss_is_enabled(iface->bss[i]))
+			continue;
+		num_switched++;
+
 		err = hostapd_switch_channel(iface->bss[i], &settings);
 		if (err) {
 			ret = err;
@@ -2758,6 +2820,12 @@ static int hostapd_ctrl_iface_chan_switch(struct hostapd_iface *iface,
 
 	if (iface->num_bss == num_err)
 		return ret;
+
+	if (!num_switched) {
+		wpa_printf(MSG_ERROR,
+			   "Channel switch not allowed: no active BSS");
+		return -1;
+	}
 
 	if (background_radar) {
 		u8 seg0 = 0, seg1 = 0;
@@ -8625,6 +8693,12 @@ static void hostapd_global_ctrl_iface_receive(int sock, void *eloop_ctx,
 			reply_len = -1;
 	} else if (os_strcmp(buf, "FLUSH") == 0) {
 		hostapd_ctrl_iface_flush(interfaces);
+	} else if (os_strcmp(buf, "ENABLE_ALL") == 0) {
+		if (hostapd_ctrl_iface_enable_all(interfaces))
+			reply_len = -1;
+	} else if (os_strcmp(buf, "DISABLE_ALL") == 0) {
+		if (hostapd_ctrl_iface_disable_all(interfaces))
+			reply_len = -1;
 	} else if (os_strncmp(buf, "ADD ", 4) == 0) {
 		if (hostapd_ctrl_iface_add(interfaces, buf + 4) < 0)
 			reply_len = -1;

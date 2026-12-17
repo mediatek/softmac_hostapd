@@ -242,6 +242,7 @@ struct hostapd_data {
 	int interface_added; /* virtual interface added for this BSS */
 	unsigned int started:1;
 	unsigned int disabled:1;
+	unsigned int user_disabled:1;
 	unsigned int reenable_beacon:1;
 
 	u8 own_addr[ETH_ALEN];
@@ -1138,6 +1139,12 @@ static inline bool hostapd_mld_is_first_bss(struct hostapd_data *hapd)
 	if (false)
 
 #endif /* CONFIG_IEEE80211BE */
+
+/* BSS has been set up and has not been disabled with DISABLE_BSS */
+static inline bool hostapd_bss_is_enabled(struct hostapd_data *hapd)
+{
+	return hapd->started && !hapd->user_disabled;
+}
 
 u16 hostapd_get_punct_bitmap(struct hostapd_data *hapd);
 struct epcs_entry *

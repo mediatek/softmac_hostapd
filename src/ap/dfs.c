@@ -1086,6 +1086,7 @@ static int hostapd_dfs_request_channel_switch(struct hostapd_iface *iface,
 	unsigned int i;
 	unsigned int num_err = 0;
 	u8 op_class, chan;
+	int num_switched = 0;
 
 	wpa_printf(MSG_DEBUG, "DFS will switch to a new channel %d", channel);
 	wpa_msg(iface->bss[0]->msg_ctx, MSG_INFO, DFS_EVENT_NEW_CHANNEL
@@ -1141,6 +1142,15 @@ static int hostapd_dfs_request_channel_switch(struct hostapd_iface *iface,
 	}
 
 	for (i = 0; i < iface->num_bss; i++) {
+		/*
+		 * A user disabled BSS is not beaconing, so there is nothing to
+		 * switch. It picks up the new channel from iface/iconf when it
+		 * is enabled again.
+		 */
+		if (!hostapd_bss_is_enabled(iface->bss[i]))
+			continue;
+		num_switched++;
+
 		err = hostapd_switch_channel(iface->bss[i], &csa_settings);
 		if (err)
 			num_err++;
@@ -1151,7 +1161,7 @@ static int hostapd_dfs_request_channel_switch(struct hostapd_iface *iface,
 #endif /* CONFIG_IEEE80211BE */
 	}
 
-	if (num_err == iface->num_bss) {
+	if (num_err == iface->num_bss || !num_switched) {
 		wpa_printf(MSG_WARNING,
 			   "DFS failed to schedule CSA (%d) - trying fallback",
 			   err);

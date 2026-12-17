@@ -7379,6 +7379,11 @@ int ieee802_11_mgmt(struct hostapd_data *hapd, const u8 *buf, size_t len,
 	if (len < 24)
 		return 0;
 
+	if (!hostapd_bss_is_enabled(hapd)) {
+		wpa_printf(MSG_DEBUG, "MGMT: Ignore management frame - BSS disabled");
+		return 1;
+	}
+
 #ifdef CONFIG_IEEE80211BE
 	if (hapd->conf->mld_ap && !hapd->mld->started) {
 		wpa_printf(MSG_DEBUG, "MGMT: Drop the frame - MLD not ready");
@@ -8847,7 +8852,7 @@ repeat_rnr_len:
 			struct hostapd_data *bss = hapd->iface->bss[i];
 			bool ap_mld = false;
 
-			if (!bss || !bss->conf || !bss->started ||
+			if (!bss || !bss->conf || !hostapd_bss_is_enabled(bss) ||
 			    !bss->beacon_set_done)
 				continue;
 
@@ -9123,7 +9128,7 @@ static bool hostapd_eid_rnr_bss(struct hostapd_data *hapd,
 	bool ap_mld = false;
 	u8 *eid = *pos;
 
-	if (!bss || !bss->conf || !bss->started ||
+	if (!bss || !bss->conf || !hostapd_bss_is_enabled(bss) ||
 	    bss == reporting_hapd || !bss->beacon_set_done)
 		return false;
 
@@ -9458,7 +9463,7 @@ static size_t hostapd_eid_mbssid_elem_len(struct hostapd_data *hapd,
 		size_t nontx_profile_len, auth_len, xrate_len;
 		u8 ie_count = 0;
 
-		if (!bss || !bss->conf || !bss->started ||
+		if (!bss || !bss->conf || !hostapd_bss_is_enabled(bss) ||
 		    mbssid_known_bss(i, known_bss, known_bss_len))
 			continue;
 
@@ -9629,7 +9634,7 @@ static u8 * hostapd_eid_mbssid_elem(struct hostapd_data *hapd, u8 *eid, u8 *end,
 		u8 mbssindex = i;
 		bool non_inherit_ttlm = false;
 
-		if (!bss || !bss->conf || !bss->started ||
+		if (!bss || !bss->conf || !hostapd_bss_is_enabled(bss) ||
 		    mbssid_known_bss(i, known_bss, known_bss_len))
 			continue;
 		conf = bss->conf;
