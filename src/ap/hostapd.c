@@ -4325,6 +4325,11 @@ int hostapd_disable_iface(struct hostapd_iface *hapd_iface)
 		!!(hapd_iface->drv_flags &
 		   WPA_DRIVER_FLAGS_AP_TEARDOWN_SUPPORT);
 
+	if (hapd_iface->state == HAPD_IFACE_ACS) {
+		acs_cleanup(hapd_iface);
+		hapd_iface->scan_cb = NULL;
+	}
+
 #ifdef NEED_AP_MLME
 	for (j = 0; j < hapd_iface->num_bss; j++)
 		hostapd_cleanup_cs_params(hapd_iface->bss[j]);
