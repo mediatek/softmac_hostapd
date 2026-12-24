@@ -3334,8 +3334,8 @@ ieee802_11_rx_epcs_req(struct hostapd_data *hapd, const u8 *addr,
 	struct hapd_interfaces *ifaces = hapd->iface->interfaces;
 	struct epcs_entry *entry = hostapd_epcs_get_entry(ifaces, addr);
 	u16 status = WLAN_STATUS_SUCCESS;
+	struct mld_info *mld = NULL;
 	struct sta_info *sta;
-	struct mld_info *mld;
 
 	wpa_printf(MSG_INFO, "Receive EPCS request from " MACSTR, MAC2STR(addr));
 
@@ -3397,7 +3397,8 @@ ieee802_11_rx_epcs_req(struct hostapd_data *hapd, const u8 *addr,
 		status = WLAN_STATUS_EPCS_DENIED;
 	}
 send:
-	if (ieee802_11_send_epcs_resp(hapd, mld, *frm, status, entry->wmm_idx))
+	if (mld &&
+	    ieee802_11_send_epcs_resp(hapd, mld, *frm, status, entry->wmm_idx))
 		wpa_printf(MSG_ERROR, "Fail to send EPCS response");
 
 	return;
